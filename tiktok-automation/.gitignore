@@ -1,0 +1,16 @@
+.env
+data/episodes/*
+!data/episodes/.gitkeep
+assets/bgm/*
+!assets/bgm/.gitkeep
+assets/fonts/*
+!assets/fonts/.gitkeep
+worker/whisper.cpp/models/*.bin
+*.mp4
+*.mp3
+*.wav
+*.aac
+*.log
+__pycache__/
+*.pyc
+.DS_Store

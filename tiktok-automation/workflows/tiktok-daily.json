@@ -1,0 +1,145 @@
+{
+  "name": "TikTok Daily - Histoires vraies adaptées en films",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [ { "field": "cronExpression", "expression": "0 6 * * *" } ] }
+      },
+      "id": "trigger",
+      "name": "Daily 06:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT next_episode_number() AS next_ep, COALESCE(json_agg(movie_title_fr) FILTER (WHERE movie_title_fr IS NOT NULL), '[]') AS movies_done FROM episodes;"
+      },
+      "id": "db_state",
+      "name": "Load State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [420, 300],
+      "credentials": { "postgres": { "id": "PG_CRED", "name": "Postgres TTA" } }
+    },
+    {
+      "parameters": {
+        "modelId": "claude-sonnet-4-6",
+        "messages": {
+          "values": [
+            { "role": "system", "content": "={{ $vars.PROMPT_CURATEUR }}" },
+            { "role": "user", "content": "Liste exclusions: {{ $json.movies_done }}\nNuméro d'épisode à produire: {{ $json.next_ep }}" }
+          ]
+        },
+        "options": { "responseFormat": "json", "temperature": 0.7 }
+      },
+      "id": "agent_curateur",
+      "name": "Agent Curateur",
+      "type": "n8n-nodes-base.anthropic",
+      "typeVersion": 1,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "modelId": "claude-opus-4-7",
+        "messages": {
+          "values": [
+            { "role": "system", "content": "={{ $vars.PROMPT_RECHERCHE }}" },
+            { "role": "user", "content": "={{ JSON.stringify($json) }}" }
+          ]
+        },
+        "options": { "responseFormat": "json", "temperature": 0.2 }
+      },
+      "id": "agent_recherche",
+      "name": "Agent Recherche",
+      "type": "n8n-nodes-base.anthropic",
+      "typeVersion": 1,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "modelId": "claude-sonnet-4-6",
+        "messages": {
+          "values": [
+            { "role": "system", "content": "={{ $vars.PROMPT_SCENARISTE }}" },
+            { "role": "user", "content": "curateur={{ JSON.stringify($('Agent Curateur').item.json) }}\nrecherche={{ JSON.stringify($json) }}\nepisode_number={{ $('Load State').item.json.next_ep }}" }
+          ]
+        },
+        "options": { "responseFormat": "json", "temperature": 0.8 }
+      },
+      "id": "agent_scenariste",
+      "name": "Agent Scénariste",
+      "type": "n8n-nodes-base.anthropic",
+      "typeVersion": 1,
+      "position": [1080, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            { "role": "system", "content": "={{ $vars.PROMPT_DA }}" },
+            { "role": "user", "content": "script={{ JSON.stringify($json) }}\nrecherche={{ JSON.stringify($('Agent Recherche').item.json) }}" }
+          ]
+        },
+        "options": { "responseFormat": { "type": "json_object" }, "temperature": 0.5 }
+      },
+      "id": "agent_da",
+      "name": "Agent DA",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.6,
+      "position": [1300, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ep = $('Load State').item.json.next_ep;\nconst dir = `/data/episodes/${String(ep).padStart(4,'0')}`;\nconst fs = require('fs');\nfs.mkdirSync(dir, { recursive: true });\nconst script = $('Agent Scénariste').item.json;\nconst shots  = $json;\nfs.writeFileSync(`${dir}/script.txt`, script.full_script);\nfs.writeFileSync(`${dir}/title.txt`, script.title_overlay);\nfs.writeFileSync(`${dir}/shots.json`, JSON.stringify(shots));\nreturn [{ json: { dir, episode: ep, title: script.title_overlay } }];"
+      },
+      "id": "prep_dir",
+      "name": "Prepare Episode Dir",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1520, 300]
+    },
+    {
+      "parameters": {
+        "command": "=bash /scripts/pipeline.sh {{ $json.dir }}"
+      },
+      "id": "pipeline",
+      "name": "FFmpeg Pipeline",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1740, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO episodes (episode_number, movie_title_fr, movie_title_orig, movie_year, tmdb_id, real_story, script, shots_json, video_path, status, generated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'generated', now()) RETURNING id;",
+        "additionalFields": {
+          "queryParams": "={{ $('Load State').item.json.next_ep }}, {{ $('Agent Curateur').item.json.movie_title_fr }}, {{ $('Agent Curateur').item.json.movie_title_original }}, {{ $('Agent Curateur').item.json.movie_year }}, {{ $('Agent Curateur').item.json.tmdb_id }}, {{ $('Agent Curateur').item.json.real_story_summary }}, {{ $('Agent Scénariste').item.json.full_script }}, {{ JSON.stringify($('Agent DA').item.json) }}, {{ $('Prepare Episode Dir').item.json.dir }}/out.mp4"
+        }
+      },
+      "id": "db_insert",
+      "name": "Save Episode",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1960, 300],
+      "credentials": { "postgres": { "id": "PG_CRED", "name": "Postgres TTA" } }
+    }
+  ],
+  "connections": {
+    "Daily 06:00":           { "main": [[ { "node": "Load State",          "type": "main", "index": 0 } ]] },
+    "Load State":            { "main": [[ { "node": "Agent Curateur",      "type": "main", "index": 0 } ]] },
+    "Agent Curateur":        { "main": [[ { "node": "Agent Recherche",     "type": "main", "index": 0 } ]] },
+    "Agent Recherche":       { "main": [[ { "node": "Agent Scénariste",    "type": "main", "index": 0 } ]] },
+    "Agent Scénariste":      { "main": [[ { "node": "Agent DA",            "type": "main", "index": 0 } ]] },
+    "Agent DA":              { "main": [[ { "node": "Prepare Episode Dir", "type": "main", "index": 0 } ]] },
+    "Prepare Episode Dir":   { "main": [[ { "node": "FFmpeg Pipeline",     "type": "main", "index": 0 } ]] },
+    "FFmpeg Pipeline":       { "main": [[ { "node": "Save Episode",        "type": "main", "index": 0 } ]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "_notes": "Squelette. Avant import: créer credentials Postgres + Anthropic + OpenAI, et définir les variables PROMPT_CURATEUR / PROMPT_RECHERCHE / PROMPT_SCENARISTE / PROMPT_DA dans Settings > Variables avec le contenu de prompts/*.md. À enrichir : noeuds HTTP TMDB/Wikimedia entre Agent DA et Prepare Episode Dir pour résoudre les image_url avant fetch_assets.sh."
+}
